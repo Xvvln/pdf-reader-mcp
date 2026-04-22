@@ -5,6 +5,10 @@ import os
 from pathlib import Path
 from typing import Optional
 
+DEFAULT_MAX_TEXT_PAGES = 50
+DEFAULT_MAX_TEXT_CHARS = 200_000
+DEFAULT_MAX_IMAGE_PAYLOAD_MB = 20.0
+
 import fitz  # PyMuPDF
 from mcp.server.fastmcp import FastMCP
 
@@ -34,7 +38,7 @@ def _check_pdf_accessible(doc: fitz.Document, file_path: str) -> None:
 def _parse_page_range(pages: Optional[str], total_pages: int) -> list[int]:
     """
     Parse page range string to list of page indices (0-based).
-    
+
     Supported formats:
     - None, "" or "all": all pages
     - "1": single page
@@ -43,36 +47,36 @@ def _parse_page_range(pages: Optional[str], total_pages: int) -> list[int]:
     - "-5": from start to page 5
     - "1,3,5": specific pages
     - "1-3,5,7-9": mixed format
-    
+
     Invalid parts are silently ignored.
     """
     # 处理空值和特殊值
     if pages is None or pages.strip() == "" or pages.strip().lower() == "all":
         return list(range(total_pages))
-    
+
     result = []
     parts = pages.split(",")
-    
+
     for part in parts:
         part = part.strip()
         if not part:
             continue
-        
+
         try:
             if "-" in part:
                 # Range format: "1-5", "1-", "-5"
                 split_parts = part.split("-", 1)
                 start_str = split_parts[0].strip()
                 end_str = split_parts[1].strip()
-                
+
                 # 处理 "1-", "-5", "1-5" 等情况
                 start_idx = int(start_str) - 1 if start_str else 0
                 end_idx = int(end_str) - 1 if end_str else total_pages - 1
-                
+
                 # Clamp to valid range
                 start_idx = max(0, min(start_idx, total_pages - 1))
                 end_idx = max(0, min(end_idx, total_pages - 1))
-                
+
                 if start_idx <= end_idx:
                     result.extend(range(start_idx, end_idx + 1))
             else:
@@ -83,13 +87,20 @@ def _parse_page_range(pages: Optional[str], total_pages: int) -> list[int]:
         except ValueError:
             # 忽略无效的页码格式（如 "abc"）
             continue
-    
+
     # 如果解析结果为空，返回所有页面
     if not result:
         return list(range(total_pages))
-    
+
     # Remove duplicates and sort
     return sorted(set(result))
+
+
+def _append_warning(existing_warning: Optional[str], new_warning: str) -> str:
+    """Combine warnings into a single message."""
+    if existing_warning:
+        return f"{existing_warning}\n{new_warning}"
+    return new_warning
 
 
 @mcp.tool()
@@ -147,7 +158,8 @@ def read_pdf_as_images(
     pages: Optional[str] = None,
     dpi: int = 150,
     image_format: str = "jpeg",
-    quality: int = 85
+    quality: int = 85,
+    max_total_bytes_mb: float = DEFAULT_MAX_IMAGE_PAYLOAD_MB,
 ) -> list[dict]:
     """
     将PDF页面转换为图片(base64编码)返回。适合需要保留原始排版、图表、公式的场景。
@@ -165,7 +177,8 @@ def read_pdf_as_images(
         dpi: 图片分辨率，默认150。72=低质量小文件，150=平衡，300=高清大文件
         image_format: 图片格式，"jpeg"(默认，文件小)或"png"(无损，文件大)
         quality: JPEG压缩质量(1-100)，默认85。仅对jpeg格式有效，值越低文件越小但质量越差
-        
+        max_total_bytes_mb: 单次调用允许返回的最大图片负载(MB)，默认20
+
     Returns:
         图片列表，每个元素包含:
         - page_number: 页码(从1开始)
@@ -173,6 +186,8 @@ def read_pdf_as_images(
         - width: 图片宽度(像素)
         - height: 图片高度(像素)
         - format: 图片格式
+        - truncated: 是否因大小限制被截断
+        - warning: 截断或限制提示（可选）
     """
     path = _validate_pdf_path(file_path)
     
@@ -184,7 +199,8 @@ def read_pdf_as_images(
         image_format = "jpeg"
     
     quality = max(1, min(100, quality))  # 限制在1-100之间
-    
+    max_total_bytes = max_total_bytes_mb * 1024 * 1024
+
     # 使用with语句确保资源正确释放
     with fitz.open(path) as doc:
         # 检查是否加密
@@ -201,13 +217,14 @@ def read_pdf_as_images(
             )
         
         results = []
+        total_payload_bytes = 0
         zoom = dpi / 72  # 72 is the default PDF DPI
         matrix = fitz.Matrix(zoom, zoom)
-        
+
         for page_idx in page_indices:
             page = doc[page_idx]
             pix = page.get_pixmap(matrix=matrix)
-            
+
             # Convert to specified format
             if image_format == "jpeg":
                 # JPEG格式：更小的文件大小
@@ -215,27 +232,48 @@ def read_pdf_as_images(
             else:
                 # PNG格式：无损压缩
                 image_bytes = pix.tobytes("png")
-            
+
             image_base64 = base64.b64encode(image_bytes).decode("utf-8")
-            
+            page_payload_bytes = len(image_base64.encode("utf-8"))
+
             # 及时释放pixmap内存
             del pix
-            
+
+            if page_payload_bytes > max_total_bytes:
+                raise ValueError(
+                    f"单页渲染结果已超过 {max_total_bytes_mb:g}MB 限制。"
+                    "请降低 dpi、使用 jpeg、调低 quality，或缩小 pages 范围。"
+                )
+
+            if results and total_payload_bytes + page_payload_bytes > max_total_bytes:
+                results[-1]["warning"] = (
+                    f"⚠️ 返回图片已达到约 {max_total_bytes_mb:g}MB 负载上限，"
+                    f"仅返回前 {len(results)} 页。请缩小 pages 范围，或降低 dpi / quality。"
+                )
+                break
+
+            total_payload_bytes += page_payload_bytes
             results.append({
                 "page_number": page_idx + 1,  # Convert to 1-based
                 "image_base64": image_base64,
                 "width": page.rect.width * zoom,
                 "height": page.rect.height * zoom,
                 "format": image_format,
+                "truncated": False,
             })
-        
+
+        if len(results) < len(page_indices) and results:
+            results[-1]["truncated"] = True
+
         return results
 
 
 @mcp.tool()
 def read_pdf_as_text(
     file_path: str,
-    pages: Optional[str] = None
+    pages: Optional[str] = None,
+    max_pages: int = DEFAULT_MAX_TEXT_PAGES,
+    max_chars: int = DEFAULT_MAX_TEXT_CHARS,
 ) -> dict:
     """
     提取PDF的文本内容。适合纯文本PDF，速度快，消耗token少。
@@ -252,14 +290,16 @@ def read_pdf_as_text(
                - "-5": 从开头到第5页
                - "1,3,5": 指定多页
                - "1-3,5,7-9": 混合格式
-               
+        max_pages: 单次调用最多返回的页数，默认50
+        max_chars: 单次调用最多返回的总字符数，默认200000
+
     Returns:
         包含以下信息的字典:
         - total_pages: 总页数
         - extracted_pages: 提取的页码列表
         - pages: 每页内容列表，包含page_number和text
         - full_text: 所有页面的合并文本
-        - warning: 警告信息（如检测到可能是扫描版PDF）
+        - warning: 警告信息（如检测到可能是扫描版PDF或结果被截断）
     """
     path = _validate_pdf_path(file_path)
     
@@ -270,41 +310,76 @@ def read_pdf_as_text(
         
         total_pages = len(doc)
         page_indices = _parse_page_range(pages, total_pages)
-        
+        warning = None
+
+        if len(page_indices) > max_pages:
+            page_indices = page_indices[:max_pages]
+            warning = _append_warning(
+                warning,
+                f"⚠️ 请求页数过多，已按 {max_pages} 页上限截断，仅返回前 {max_pages} 页。",
+            )
+
         pages_content = []
         full_text_parts = []
-        
+        returned_characters = 0
+        truncated_by_chars = False
+
         for page_idx in page_indices:
             page = doc[page_idx]
             text = page.get_text()
-            
+            remaining_chars = max_chars - returned_characters
+
+            if remaining_chars <= 0:
+                truncated_by_chars = True
+                break
+
+            if len(text) > remaining_chars:
+                text = text[:remaining_chars]
+                truncated_by_chars = True
+
             pages_content.append({
                 "page_number": page_idx + 1,  # Convert to 1-based
                 "text": text,
                 "char_count": len(text),
             })
-            
+            returned_characters += len(text)
+
             if text.strip():
                 full_text_parts.append(f"--- 第 {page_idx + 1} 页 ---\n{text}")
-        
+
+            if truncated_by_chars:
+                break
+
         # 计算总字符数，检测是否可能是扫描版PDF
         total_chars = sum(p["char_count"] for p in pages_content)
-        avg_chars_per_page = total_chars / len(page_indices) if page_indices else 0
-        
+        avg_chars_per_page = total_chars / len(pages_content) if pages_content else 0
+
         result = {
             "total_pages": total_pages,
-            "extracted_pages": [idx + 1 for idx in page_indices],
+            "extracted_pages": [p["page_number"] for p in pages_content],
             "pages": pages_content,
             "full_text": "\n\n".join(full_text_parts),
         }
-        
+
+        if truncated_by_chars:
+            warning = _append_warning(
+                warning,
+                f"⚠️ 返回文本已达到 {max_chars} 字符上限，结果已截断。请缩小 pages 范围继续读取。",
+            )
+
         # 如果平均每页字符少于100，可能是扫描版PDF
-        if avg_chars_per_page < 100 and len(page_indices) > 0:
-            result["warning"] = (
-                "⚠️ 检测到提取的文本很少（平均每页仅{:.0f}字符），"
-                "这可能是扫描版PDF或图片PDF。建议使用 read_pdf_as_images 来获取内容。"
-            ).format(avg_chars_per_page)
-        
+        if avg_chars_per_page < 100 and pages_content:
+            warning = _append_warning(
+                warning,
+                (
+                    "⚠️ 检测到提取的文本很少（平均每页仅{:.0f}字符），"
+                    "这可能是扫描版PDF或图片PDF。建议使用 read_pdf_as_images 来获取内容。"
+                ).format(avg_chars_per_page),
+            )
+
+        if warning:
+            result["warning"] = warning
+
         return result
 
 

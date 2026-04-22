@@ -28,20 +28,24 @@ def sample_pdf(tmp_path: Path) -> Path:
     doc = fitz.open()
 
     page1 = doc.new_page()
-    page1.insert_text((72, 72), "Hello PDF Reader\nThis is page one\nKeyword Alpha")
-    page1.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(72, 120, 180, 140), "uri": "https://example.com"})
+    page1_text = (
+        "Hello PDF Reader. This is page one with enough searchable text to stay above the "
+        "scanned-document threshold. Keyword Alpha appears here for testing."
+    )
+    page1.insert_textbox(fitz.Rect(72, 72, 520, 220), page1_text)
+    page1.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(72, 230, 180, 250), "uri": "https://example.com"})
 
-    image_doc = fitz.open()
-    image_page = image_doc.new_page(width=40, height=40)
-    image_page.draw_rect(fitz.Rect(0, 0, 40, 40), color=(1, 0, 0), fill=(1, 0, 0))
-    image_bytes = image_doc.convert_to_pdf()
-    image_doc.close()
-    image_pdf = fitz.open("pdf", image_bytes)
-    page1.show_pdf_page(fitz.Rect(72, 160, 172, 260), image_pdf, 0)
-    image_pdf.close()
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jK3sAAAAASUVORK5CYII="
+    )
+    page1.insert_image(fitz.Rect(72, 260, 172, 360), stream=png_bytes)
 
     page2 = doc.new_page()
-    page2.insert_text((72, 72), "Hello PDF Reader\nThis is page two\nKeyword Beta")
+    page2_text = (
+        "Hello PDF Reader. This is page two with more searchable content for statistics and "
+        "comparison checks. Keyword Beta appears here as well."
+    )
+    page2.insert_textbox(fitz.Rect(72, 72, 520, 220), page2_text)
 
     toc = [
         [1, "Intro", 1],
@@ -67,11 +71,38 @@ def annotated_pdf(tmp_path: Path) -> Path:
     return pdf_path
 
 
+@pytest.fixture()
+def multi_page_pdf(tmp_path: Path) -> Path:
+    pdf_path = tmp_path / "multi-page.pdf"
+    doc = fitz.open()
+    for index in range(4):
+        page = doc.new_page()
+        page.insert_text((72, 72), f"Page {index + 1} content")
+    doc.save(pdf_path)
+    doc.close()
+    return pdf_path
+
+
+@pytest.fixture()
+def text_heavy_pdf(tmp_path: Path) -> Path:
+    pdf_path = tmp_path / "text-heavy.pdf"
+    doc = fitz.open()
+    for index in range(3):
+        page = doc.new_page()
+        for line_index in range(12):
+            text = f"Page {index + 1} line {line_index + 1}: " + ("Long content segment " * 8)
+            page.insert_text((48, 72 + line_index * 18), text)
+    doc.save(pdf_path)
+    doc.close()
+    return pdf_path
+
+
 def test_get_pdf_info(sample_pdf: Path) -> None:
     result = get_pdf_info(str(sample_pdf))
     assert result["file_name"] == "sample.pdf"
     assert result["page_count"] == 2
     assert result["is_encrypted"] is False
+
 
 
 def test_read_pdf_as_text(sample_pdf: Path) -> None:
@@ -81,9 +112,28 @@ def test_read_pdf_as_text(sample_pdf: Path) -> None:
     assert "Keyword Alpha" in result["full_text"]
 
 
+
 def test_read_pdf_as_text_invalid_pages_fallbacks_to_all(sample_pdf: Path) -> None:
     result = read_pdf_as_text(str(sample_pdf), pages="abc")
     assert result["extracted_pages"] == [1, 2]
+
+
+
+def test_read_pdf_as_text_limits_pages(multi_page_pdf: Path) -> None:
+    result = read_pdf_as_text(str(multi_page_pdf), max_pages=2)
+    assert result["extracted_pages"] == [1, 2]
+    assert "warning" in result
+    assert "仅返回前 2 页" in result["warning"]
+
+
+
+def test_read_pdf_as_text_limits_total_chars(text_heavy_pdf: Path) -> None:
+    result = read_pdf_as_text(str(text_heavy_pdf), max_chars=120)
+    returned_chars = sum(page["char_count"] for page in result["pages"])
+    assert returned_chars <= 120
+    assert "warning" in result
+    assert "120 字符上限" in result["warning"]
+
 
 
 def test_read_pdf_as_images(sample_pdf: Path) -> None:
@@ -94,10 +144,50 @@ def test_read_pdf_as_images(sample_pdf: Path) -> None:
     assert base64.b64decode(result[0]["image_base64"])
 
 
+
+def test_read_pdf_as_images_limits_total_payload(sample_pdf: Path) -> None:
+    first_page = read_pdf_as_images(
+        str(sample_pdf),
+        pages="1",
+        dpi=72,
+        image_format="jpeg",
+        quality=70,
+        max_total_bytes_mb=5,
+    )
+    first_page_size_mb = len(first_page[0]["image_base64"]) / (1024 * 1024)
+
+    result = read_pdf_as_images(
+        str(sample_pdf),
+        pages="1-2",
+        dpi=72,
+        image_format="jpeg",
+        quality=70,
+        max_total_bytes_mb=first_page_size_mb + 0.001,
+    )
+
+    assert len(result) == 1
+    assert result[0]["truncated"] is True
+    assert "warning" in result[0]
+
+
+
+def test_read_pdf_as_images_rejects_single_page_over_payload_limit(sample_pdf: Path) -> None:
+    with pytest.raises(ValueError, match="单页渲染结果已超过"):
+        read_pdf_as_images(
+            str(sample_pdf),
+            pages="1",
+            dpi=300,
+            image_format="png",
+            max_total_bytes_mb=0.0001,
+        )
+
+
+
 def test_get_pdf_outline(sample_pdf: Path) -> None:
     result = get_pdf_outline(str(sample_pdf))
     assert result["has_outline"] is True
     assert result["outline_count"] == 2
+
 
 
 def test_search_pdf_text(sample_pdf: Path) -> None:
@@ -106,16 +196,19 @@ def test_search_pdf_text(sample_pdf: Path) -> None:
     assert result["pages_with_matches"] == [1, 2]
 
 
+
 def test_extract_pdf_tables_returns_empty_when_no_table(sample_pdf: Path) -> None:
     result = extract_pdf_tables(str(sample_pdf))
     assert result["total_tables"] == 0
     assert result["tables"] == []
 
 
+
 def test_extract_pdf_images(sample_pdf: Path) -> None:
     result = extract_pdf_images(str(sample_pdf), min_width=1, min_height=1)
     assert result["total_images"] >= 1
     assert base64.b64decode(result["images"][0]["image_base64"])
+
 
 
 def test_get_pdf_page_info(sample_pdf: Path) -> None:
@@ -125,15 +218,18 @@ def test_get_pdf_page_info(sample_pdf: Path) -> None:
     assert result["link_count"] == 1
 
 
+
 def test_extract_pdf_links(sample_pdf: Path) -> None:
     result = extract_pdf_links(str(sample_pdf))
     assert result["total_links"] == 1
     assert result["external_links"][0]["url"] == "https://example.com"
 
 
+
 def test_get_pdf_annotations_empty(sample_pdf: Path) -> None:
     result = get_pdf_annotations(str(sample_pdf))
     assert result == {"total_annotations": 0, "annotations": []}
+
 
 
 def test_get_pdf_annotations_with_highlight(annotated_pdf: Path) -> None:
@@ -143,6 +239,7 @@ def test_get_pdf_annotations_with_highlight(annotated_pdf: Path) -> None:
     assert result["annotations"][0]["content"] == "important"
 
 
+
 def test_get_pdf_text_stats(sample_pdf: Path) -> None:
     result = get_pdf_text_stats(str(sample_pdf))
     assert result["total_pages"] == 2
@@ -150,11 +247,13 @@ def test_get_pdf_text_stats(sample_pdf: Path) -> None:
     assert result["is_likely_scanned"] is False
 
 
+
 def test_compare_pdf_pages(sample_pdf: Path) -> None:
     result = compare_pdf_pages(str(sample_pdf), page1=1, page2=2)
     assert result["page1"] == 1
     assert result["page2"] == 2
     assert 0 <= result["similarity"] <= 1
+
 
 
 def test_read_pdf_as_images_rejects_too_many_pages(tmp_path: Path) -> None:
