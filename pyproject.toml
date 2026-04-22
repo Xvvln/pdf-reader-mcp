@@ -1,0 +1,45 @@
+[project]
+name = "pdf-reader-mcp"
+version = "0.2.0"
+description = "MCP server for extracting text, images, tables, links, annotations, and metadata from PDF files"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [
+    { name = "xwell" }
+]
+keywords = ["mcp", "pdf", "reader", "llm", "model-context-protocol"]
+license = { file = "LICENSE" }
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Text Processing :: Markup",
+]
+dependencies = [
+    "mcp>=1.0.0",
+    "pymupdf>=1.24.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+pdf-reader-mcp = "pdf_reader_mcp.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pdf_reader_mcp"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
