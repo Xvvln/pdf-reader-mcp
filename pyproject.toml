@@ -1,5 +1,5 @@
 [project]
-name = "pdf-reader-mcp"
+name = "pdf-insight-mcp"
 version = "0.2.0"
 description = "MCP server for extracting text, images, tables, links, annotations, and metadata from PDF files"
 readme = "README.md"
@@ -36,6 +36,7 @@ dev = [
 
 [project.scripts]
 pdf-reader-mcp = "pdf_reader_mcp.server:main"
+pdf-insight-mcp = "pdf_reader_mcp.server:main"
 
 [build-system]
 requires = ["hatchling"]

@@ -61,14 +61,14 @@ irm https://astral.sh/uv/install.ps1 | iex
 After the package is published, you can run it directly with `uvx`:
 
 ```bash
-uvx pdf-reader-mcp
+uvx pdf-insight-mcp
 ```
 
 也可以先安装再运行：
 You can also install first, then run:
 
 ```bash
-python -m pip install pdf-reader-mcp
+python -m pip install pdf-insight-mcp
 pdf-reader-mcp
 ```
 
@@ -93,7 +93,7 @@ PyPI 安装方式示例 / Example config using the published PyPI package:
   "mcpServers": {
     "pdf-reader": {
       "command": "uvx",
-      "args": ["pdf-reader-mcp"]
+      "args": ["pdf-insight-mcp"]
     }
   }
 }

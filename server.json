@@ -11,7 +11,7 @@
   "packages": [
     {
       "registryType": "pypi",
-      "identifier": "pdf-reader-mcp",
+      "identifier": "pdf-insight-mcp",
       "version": "0.2.0",
       "transport": {
         "type": "stdio"
