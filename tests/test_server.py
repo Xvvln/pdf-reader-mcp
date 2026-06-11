@@ -97,6 +97,45 @@ def text_heavy_pdf(tmp_path: Path) -> Path:
     return pdf_path
 
 
+@pytest.fixture()
+def repeated_query_pdf(tmp_path: Path) -> Path:
+    pdf_path = tmp_path / "repeated-query.pdf"
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_textbox(
+        fitz.Rect(72, 72, 520, 260),
+        (
+            "Keyword context one appears near the top of the page with enough filler text to keep it distinct. "
+            "Further down the same page, Keyword context two appears with different neighboring words so the "
+            "search context should not duplicate the first match."
+        ),
+    )
+    doc.save(pdf_path)
+    doc.close()
+    return pdf_path
+
+
+@pytest.fixture()
+def many_images_pdf(tmp_path: Path) -> Path:
+    pdf_path = tmp_path / "many-images.pdf"
+    doc = fitz.open()
+    page = doc.new_page(width=1200, height=1200)
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jK3sAAAAASUVORK5CYII="
+    )
+
+    for index in range(21):
+        row = index // 7
+        col = index % 7
+        x0 = 40 + col * 150
+        y0 = 40 + row * 150
+        page.insert_image(fitz.Rect(x0, y0, x0 + 120, y0 + 120), stream=png_bytes)
+
+    doc.save(pdf_path)
+    doc.close()
+    return pdf_path
+
+
 def test_get_pdf_info(sample_pdf: Path) -> None:
     result = get_pdf_info(str(sample_pdf))
     assert result["file_name"] == "sample.pdf"
@@ -196,6 +235,19 @@ def test_search_pdf_text(sample_pdf: Path) -> None:
     assert result["pages_with_matches"] == [1, 2]
 
 
+def test_search_pdf_text_reports_full_match_count_and_distinct_contexts(repeated_query_pdf: Path) -> None:
+    limited_result = search_pdf_text(str(repeated_query_pdf), "Keyword", max_results=1)
+    assert limited_result["total_matches"] == 2
+    assert len(limited_result["results"]) == 1
+
+    full_result = search_pdf_text(str(repeated_query_pdf), "Keyword", max_results=10)
+    assert full_result["total_matches"] == 2
+    assert len(full_result["results"]) == 2
+    assert full_result["results"][0]["context"] != full_result["results"][1]["context"]
+    assert "context one" in full_result["results"][0]["context"]
+    assert "context two" in full_result["results"][1]["context"]
+
+
 
 def test_extract_pdf_tables_returns_empty_when_no_table(sample_pdf: Path) -> None:
     result = extract_pdf_tables(str(sample_pdf))
@@ -208,6 +260,13 @@ def test_extract_pdf_images(sample_pdf: Path) -> None:
     result = extract_pdf_images(str(sample_pdf), min_width=1, min_height=1)
     assert result["total_images"] >= 1
     assert base64.b64decode(result["images"][0]["image_base64"])
+
+
+def test_extract_pdf_images_reports_actual_total_when_results_are_truncated(many_images_pdf: Path) -> None:
+    result = extract_pdf_images(str(many_images_pdf), min_width=1, min_height=1)
+    assert result["total_images"] == 21
+    assert len(result["images"]) == 20
+    assert "warning" in result
 
 
 

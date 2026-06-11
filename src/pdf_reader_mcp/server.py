@@ -457,27 +457,24 @@ def search_pdf_text(
         
         results = []
         pages_with_matches = set()
+        total_matches = 0
         
         for page_idx in page_indices:
-            if len(results) >= max_results:
-                break
-                
             page = doc[page_idx]
-            # 搜索文本实例
-            text_instances = page.search_for(query)
-            
-            if text_instances:
+            page_text = page.get_text()
+            match_positions = _find_all_query_positions(page_text, query)
+
+            if match_positions:
+                total_matches += len(match_positions)
                 pages_with_matches.add(page_idx + 1)
-                page_text = page.get_text()
-                
+
                 # 为每个匹配提取上下文
-                for inst in text_instances:
+                for match_pos in match_positions:
                     if len(results) >= max_results:
                         break
-                    
-                    # 尝试提取上下文（前后各50个字符）
-                    context = _extract_context(page_text, query, context_chars=50)
-                    
+
+                    context = _extract_context(page_text, query, match_pos, context_chars=50)
+
                     results.append({
                         "page": page_idx + 1,
                         "context": context,
@@ -485,35 +482,42 @@ def search_pdf_text(
         
         return {
             "query": query,
-            "total_matches": len(results),
+            "total_matches": total_matches,
             "pages_with_matches": sorted(pages_with_matches),
             "results": results,
         }
 
 
-def _extract_context(text: str, query: str, context_chars: int = 50) -> str:
-    """从文本中提取查询词的上下文。"""
-    # 不区分大小写查找
+def _find_all_query_positions(text: str, query: str) -> list[int]:
+    """返回查询词在文本中的全部起始位置（大小写不敏感）。"""
     lower_text = text.lower()
     lower_query = query.lower()
-    
-    pos = lower_text.find(lower_query)
-    if pos == -1:
-        return ""
-    
+
+    positions = []
+    start = 0
+    while True:
+        pos = lower_text.find(lower_query, start)
+        if pos == -1:
+            return positions
+        positions.append(pos)
+        start = pos + max(1, len(lower_query))
+
+
+def _extract_context(text: str, query: str, match_pos: int, context_chars: int = 50) -> str:
+    """从文本中提取指定匹配位置的上下文。"""
     # 计算上下文范围
-    start = max(0, pos - context_chars)
-    end = min(len(text), pos + len(query) + context_chars)
-    
+    start = max(0, match_pos - context_chars)
+    end = min(len(text), match_pos + len(query) + context_chars)
+
     # 提取上下文
     context = text[start:end].strip()
-    
+
     # 添加省略号
     if start > 0:
         context = "..." + context
     if end < len(text):
         context = context + "..."
-    
+
     return context
 
 
@@ -651,15 +655,17 @@ def extract_pdf_images(
                     # 某些图片可能无法提取
                     continue
         
+        total_images = len(all_images)
+
         # 限制返回的图片数量，避免数据量过大
-        if len(all_images) > 20:
+        if total_images > 20:
             all_images = all_images[:20]
             truncated = True
         else:
             truncated = False
         
         result = {
-            "total_images": len(all_images),
+            "total_images": total_images,
             "images": all_images,
         }
         
@@ -982,4 +988,3 @@ def compare_pdf_pages(
 
 if __name__ == "__main__":
     main()
-
