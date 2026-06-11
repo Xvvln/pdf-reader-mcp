@@ -3,6 +3,8 @@
 一个功能丰富的 PDF 阅读 MCP 服务器，让 LLM（大语言模型）客户端能够读取和分析 PDF 文件。  
 A feature-rich MCP server for reading and analyzing PDF files with LLM clients.
 
+<!-- mcp-name: io.github.xvvln/pdf-reader-mcp -->
+
 ## 功能特性 / Features
 
 | 工具 / Tool | 中文说明 | English |
@@ -53,7 +55,24 @@ Windows PowerShell:
 irm https://astral.sh/uv/install.ps1 | iex
 ```
 
-### 本地安装 / Local setup
+### 从 PyPI 安装 / Install from PyPI
+
+发布后可直接通过 `uvx` 运行：
+After the package is published, you can run it directly with `uvx`:
+
+```bash
+uvx pdf-reader-mcp
+```
+
+也可以先安装再运行：
+You can also install first, then run:
+
+```bash
+python -m pip install pdf-reader-mcp
+pdf-reader-mcp
+```
+
+### 本地开发安装 / Local development setup
 
 ```bash
 uv sync
@@ -67,7 +86,20 @@ uv run pdf-reader-mcp
 
 ## 在 MCP 客户端中配置 / Configure in an MCP client
 
-本地仓库配置示例 / Example configuration for a local checkout:
+PyPI 安装方式示例 / Example config using the published PyPI package:
+
+```json
+{
+  "mcpServers": {
+    "pdf-reader": {
+      "command": "uvx",
+      "args": ["pdf-reader-mcp"]
+    }
+  }
+}
+```
+
+本地仓库开发配置示例 / Example configuration for a local checkout:
 
 ```json
 {
@@ -87,6 +119,41 @@ uv run pdf-reader-mcp
 
 将 `/absolute/path/to/pdf-reader-mcp` 替换为你的本地仓库路径。  
 Replace `/absolute/path/to/pdf-reader-mcp` with your local repository path.
+
+## 发布 / Release
+
+推荐发布路径：
+Recommended release path:
+
+1. 发布 Python 包到 PyPI / Publish the Python package to PyPI
+2. 发布 `server.json` 到官方 MCP Registry / Publish `server.json` to the official MCP Registry
+
+建议使用 GitHub Actions + PyPI Trusted Publishing（OIDC）+ MCP Registry GitHub OIDC。
+The recommended automation is GitHub Actions + PyPI Trusted Publishing (OIDC) + MCP Registry GitHub OIDC.
+
+典型发布流程：
+Typical release flow:
+
+```bash
+# 1. 修改版本号（pyproject.toml 和 server.json）
+# 2. 提交改动
+git commit -am "Release v0.2.0"
+
+# 3. 打 tag
+git tag v0.2.0
+
+# 4. 推送分支和 tag
+git push origin main --tags
+```
+
+工作流会在 `v*` tag 上：
+The release workflow will, on `v*` tags:
+
+- 运行测试 / run tests
+- 构建 sdist 和 wheel / build sdist and wheel
+- 做 `twine check` / run `twine check`
+- 发布到 PyPI / publish to PyPI
+- 发布到 MCP Registry / publish to the MCP Registry
 
 ## 响应大小与大 PDF 注意事项 / Response size and large-PDF notes
 

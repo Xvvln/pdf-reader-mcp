@@ -5,7 +5,7 @@ description = "MCP server for extracting text, images, tables, links, annotation
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [
-    { name = "xwell" }
+    { name = "xwell", email = "3369759202@qq.com" }
 ]
 keywords = ["mcp", "pdf", "reader", "llm", "model-context-protocol"]
 license = { file = "LICENSE" }
@@ -23,6 +23,11 @@ dependencies = [
     "mcp>=1.0.0",
     "pymupdf>=1.24.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Xvvln/pdf-reader-mcp"
+Repository = "https://github.com/Xvvln/pdf-reader-mcp"
+Issues = "https://github.com/Xvvln/pdf-reader-mcp/issues"
 
 [project.optional-dependencies]
 dev = [
@@ -42,4 +47,3 @@ packages = ["src/pdf_reader_mcp"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
-

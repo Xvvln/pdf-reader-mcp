@@ -1,0 +1,21 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.xvvln/pdf-reader-mcp",
+  "title": "PDF Reader",
+  "description": "MCP server for extracting text, images, tables, links, annotations, and metadata from PDF files.",
+  "repository": {
+    "url": "https://github.com/Xvvln/pdf-reader-mcp",
+    "source": "github"
+  },
+  "version": "0.2.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "pdf-reader-mcp",
+      "version": "0.2.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
