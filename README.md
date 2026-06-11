@@ -3,7 +3,7 @@
 一个功能丰富的 PDF 阅读 MCP 服务器，让 LLM（大语言模型）客户端能够读取和分析 PDF 文件。  
 A feature-rich MCP server for reading and analyzing PDF files with LLM clients.
 
-<!-- mcp-name: io.github.xvvln/pdf-reader-mcp -->
+<!-- mcp-name: io.github.Xvvln/pdf-reader-mcp -->
 
 ## 功能特性 / Features
 

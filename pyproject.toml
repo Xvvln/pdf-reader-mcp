@@ -1,6 +1,6 @@
 [project]
 name = "pdf-insight-mcp"
-version = "0.2.0"
+version = "0.2.1"
 description = "MCP server for extracting text, images, tables, links, annotations, and metadata from PDF files"
 readme = "README.md"
 requires-python = ">=3.10"
