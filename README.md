@@ -1,92 +1,61 @@
 # pdf-reader-mcp
 
-一个功能丰富的 PDF 阅读 MCP 服务器，让 LLM（大语言模型）客户端能够读取和分析 PDF 文件。  
-A feature-rich MCP server for reading and analyzing PDF files with LLM clients.
+一个用于读取和分析 PDF 文件的 MCP 服务器。它可以为支持 MCP（Model Context Protocol）的客户端提供 PDF 文本、页面图片、表格、链接、批注、目录、元数据和基础文本统计。
+
+A PDF-focused MCP server for extracting text, rendered pages, tables, links, annotations, outlines, metadata, and text statistics from PDF files.
 
 <!-- mcp-name: io.github.Xvvln/pdf-reader-mcp -->
 
-## 功能特性 / Features
+## Package name
 
-| 工具 / Tool | 中文说明 | English |
-| --- | --- | --- |
-| `get_pdf_info` | 读取文档元数据、页数、大小和加密状态 | Read document metadata, page count, size, and encryption status |
-| `read_pdf_as_text` | 提取指定页面文本内容 | Extract text content from selected pages |
-| `read_pdf_as_images` | 将指定页面渲染为 base64 图片 | Render selected pages as base64-encoded images |
-| `get_pdf_outline` | 读取书签与目录结构 | Read bookmarks and outline structure |
-| `search_pdf_text` | 按页返回搜索结果和上下文 | Search text with per-page context |
-| `extract_pdf_tables` | 提取可识别的表格结构 | Extract structured tables when detectable |
-| `extract_pdf_images` | 提取 PDF 内嵌图片 | Extract embedded images from the PDF |
-| `get_pdf_page_info` | 查看单页尺寸、文本、图片和链接信息 | Inspect a page's dimensions, text, images, and links |
-| `extract_pdf_links` | 提取外部链接和内部跳转 | Extract external URLs and internal page jumps |
-| `get_pdf_annotations` | 读取批注、高亮与注释信息 | Read comments, highlights, and annotation data |
-| `get_pdf_text_stats` | 统计文本、行数、段落数和扫描版概率 | Compute text, line, paragraph, and scan-likelihood stats |
-| `compare_pdf_pages` | 比较两个页面的文本相似度 | Compare text similarity between two pages |
+- GitHub repository: `pdf-reader-mcp`
+- MCP Registry name: `io.github.Xvvln/pdf-reader-mcp`
+- PyPI package: `pdf-insight-mcp`
+- CLI commands: `pdf-reader-mcp` and `pdf-insight-mcp`
 
-## 为什么做这个项目 / Why this project
+`pdf-reader-mcp` is the project name. The PyPI package is published as `pdf-insight-mcp` because the `pdf-reader-mcp` package name is not available on PyPI.
 
-很多 LLM 工作流不仅需要纯文本提取，还需要目录、表格、图片、注释、链接等结构化信息。  
-Many LLM workflows need more than raw text extraction. They also need structure, tables, images, annotations, and links.
+## Features
 
-这个服务提供统一的 MCP 接口，用于：
-This server provides a unified MCP interface for:
+| Tool | What it does |
+| --- | --- |
+| `get_pdf_info` | Read document metadata, page count, file size, and encryption status. |
+| `read_pdf_as_text` | Extract text from selected pages with page and character limits. |
+| `read_pdf_as_images` | Render selected pages as base64-encoded images. |
+| `get_pdf_outline` | Read bookmarks and outline entries. |
+| `search_pdf_text` | Search text and return per-match page context. |
+| `extract_pdf_tables` | Extract structured tables when PyMuPDF can detect them. |
+| `extract_pdf_images` | Extract embedded PDF images. |
+| `get_pdf_page_info` | Inspect one page's size, text, images, links, and rotation. |
+| `extract_pdf_links` | Extract external URLs and internal page jumps. |
+| `get_pdf_annotations` | Read comments, highlights, and annotation metadata. |
+| `get_pdf_text_stats` | Compute text, line, paragraph, and scan-likelihood stats. |
+| `compare_pdf_pages` | Compare text similarity between two pages. |
 
-- 文本型 PDF / text-heavy PDFs
-- 扫描版或版式敏感 PDF / scanned or layout-sensitive PDFs
-- 表格与图片提取 / table and image extraction
-- 元数据与结构分析 / metadata and structure inspection
-- 批注与链接分析 / annotation and link analysis
+## Quick start
 
-## 安装 / Installation
-
-### 前置要求 / Prerequisites
-
-- Python 3.10+
-- `uv` 或其他 Python 环境管理工具 / `uv` or another Python environment manager
-
-安装 `uv` / Install `uv`:
+Install `uv` if you do not already have it:
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
-Windows PowerShell:
-
-```powershell
-irm https://astral.sh/uv/install.ps1 | iex
-```
-
-### 从 PyPI 安装 / Install from PyPI
-
-发布后可直接通过 `uvx` 运行：
-After the package is published, you can run it directly with `uvx`:
+Run the server directly from PyPI:
 
 ```bash
 uvx pdf-insight-mcp
 ```
 
-也可以先安装再运行：
-You can also install first, then run:
+Or install it first:
 
 ```bash
 python -m pip install pdf-insight-mcp
 pdf-reader-mcp
 ```
 
-### 本地开发安装 / Local development setup
+## MCP client configuration
 
-```bash
-uv sync
-```
-
-### 运行服务 / Run the server
-
-```bash
-uv run pdf-reader-mcp
-```
-
-## 在 MCP 客户端中配置 / Configure in an MCP client
-
-PyPI 安装方式示例 / Example config using the published PyPI package:
+Use the published PyPI package:
 
 ```json
 {
@@ -99,7 +68,7 @@ PyPI 安装方式示例 / Example config using the published PyPI package:
 }
 ```
 
-本地仓库开发配置示例 / Example configuration for a local checkout:
+Use a local checkout for development:
 
 ```json
 {
@@ -117,76 +86,87 @@ PyPI 安装方式示例 / Example config using the published PyPI package:
 }
 ```
 
-将 `/absolute/path/to/pdf-reader-mcp` 替换为你的本地仓库路径。  
-Replace `/absolute/path/to/pdf-reader-mcp` with your local repository path.
+Replace `/absolute/path/to/pdf-reader-mcp` with the absolute path to this repository on your machine.
 
-## 发布 / Release
+## Common usage
 
-推荐发布路径：
-Recommended release path:
+Ask your MCP client to call tools with an absolute PDF path. Example requests:
 
-1. 发布 Python 包到 PyPI / Publish the Python package to PyPI
-2. 发布 `server.json` 到官方 MCP Registry / Publish `server.json` to the official MCP Registry
-
-建议使用 GitHub Actions + PyPI Trusted Publishing（OIDC）+ MCP Registry GitHub OIDC。
-The recommended automation is GitHub Actions + PyPI Trusted Publishing (OIDC) + MCP Registry GitHub OIDC.
-
-典型发布流程：
-Typical release flow:
-
-```bash
-# 1. 修改版本号（pyproject.toml 和 server.json）
-# 2. 提交改动
-git commit -am "Release v0.2.0"
-
-# 3. 打 tag
-git tag v0.2.0
-
-# 4. 推送分支和 tag
-git push origin main --tags
+```text
+Read /Users/me/Documents/report.pdf as text.
+Search /Users/me/Documents/report.pdf for "baseline characteristics".
+Render pages 1-3 of /Users/me/Documents/report.pdf as images.
+Extract links and annotations from /Users/me/Documents/review.pdf.
 ```
 
-工作流会在 `v*` tag 上：
-The release workflow will, on `v*` tags:
+For large PDFs, prefer small page ranges first. For scanned or layout-sensitive PDFs, use `read_pdf_as_images` with a small `pages` range and moderate `dpi`.
 
-- 运行测试 / run tests
-- 构建 sdist 和 wheel / build sdist and wheel
-- 做 `twine check` / run `twine check`
-- 发布到 PyPI / publish to PyPI
-- 发布到 MCP Registry / publish to the MCP Registry
+## Limits and behavior
 
-## 响应大小与大 PDF 注意事项 / Response size and large-PDF notes
+- `read_pdf_as_text` defaults to at most 50 pages and 200000 returned characters.
+- `read_pdf_as_images` rejects requests above 20 pages.
+- `read_pdf_as_images` defaults to an overall image payload cap of about 20 MB.
+- `extract_pdf_images` returns at most 20 embedded images but reports the actual detected total.
+- Encrypted PDFs are rejected unless they are already accessible without a password.
+- Scanned PDFs may have little or no extractable text. Use image rendering or OCR outside this server when needed.
 
-- `read_pdf_as_images` 返回的是 base64 图片，响应体积会迅速变大。  
-  `read_pdf_as_images` returns base64 image payloads, which can grow very quickly.
-- 图片渲染仍然限制为最多 20 页。  
-  Image rendering is still limited to 20 pages per call.
-- `read_pdf_as_text` 现在默认限制为最多 50 页、最多 200000 字符，超限会截断并附带 warning。  
-  `read_pdf_as_text` now defaults to at most 50 pages and 200000 characters, and truncates with a warning when needed.
-- `read_pdf_as_images` 现在默认限制总返回负载约 20MB，超限会提前停止并附带 warning。  
-  `read_pdf_as_images` now defaults to an overall payload cap of about 20MB and stops early with a warning.
-- 对扫描版 PDF，建议优先按小页范围调用，并降低 `dpi`、使用 `jpeg`、降低 `quality`。  
-  For scanned PDFs, prefer smaller page ranges, lower `dpi`, `jpeg`, and lower `quality`.
+## Development
 
-## 开发 / Development
-
-安装开发依赖 / Install dev dependencies:
+Install dependencies:
 
 ```bash
 uv sync --extra dev
 ```
 
-运行测试 / Run tests:
+Run tests:
 
 ```bash
-uv run pytest
+uv run pytest -q
 ```
 
-## 技术栈 / Tech stack
+Build the package:
+
+```bash
+uv build
+uvx twine check dist/*
+```
+
+Run the local server:
+
+```bash
+uv run pdf-reader-mcp
+```
+
+## Release
+
+Releases are published through GitHub Actions.
+
+Before the first release, configure PyPI Trusted Publishing with:
+
+```text
+PyPI project name: pdf-insight-mcp
+Owner: Xvvln
+Repository name: pdf-reader-mcp
+Workflow filename: publish.yml
+Environment name: leave empty
+```
+
+Then release by bumping versions in `pyproject.toml` and `server.json`, committing the change, and pushing a version tag:
+
+```bash
+git tag vX.Y.Z
+git push origin main --tags
+```
+
+The `Publish` workflow runs tests, builds the Python package, publishes to PyPI, authenticates to the MCP Registry with GitHub OIDC, and publishes `server.json`.
+
+## Tech stack
 
 - Python 3.10+
-- [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk)
-- [PyMuPDF](https://pymupdf.readthedocs.io/)
+- MCP Python SDK
+- PyMuPDF
+- uv
+- pytest
 
 ## License
 
