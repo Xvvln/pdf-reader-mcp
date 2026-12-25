@@ -32,5 +32,12 @@ jobs:
       - name: Build package
         run: uv build
 
+      - name: Smoke-test a freshly installed wheel over MCP stdio
+        run: |
+          uv venv "$RUNNER_TEMP/pdf-insight-wheel"
+          uv pip install --python "$RUNNER_TEMP/pdf-insight-wheel/bin/python" dist/*.whl pytest
+          "$RUNNER_TEMP/pdf-insight-wheel/bin/python" -m pytest -q -o pythonpath=
+          "$RUNNER_TEMP/pdf-insight-wheel/bin/python" tests/smoke_stdio.py
+
       - name: Check package metadata
         run: uvx twine check dist/*
