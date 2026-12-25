@@ -1,16 +1,22 @@
 """PDF Reader MCP Server - Read PDF files as images or text."""
 
 import base64
+import math
 import os
+import re
+import sys
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 DEFAULT_MAX_TEXT_PAGES = 50
 DEFAULT_MAX_TEXT_CHARS = 200_000
 DEFAULT_MAX_IMAGE_PAYLOAD_MB = 20.0
 
-import fitz  # PyMuPDF
+import pymupdf as fitz
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ImageContent, TextContent
+
+from .layout import read_page_text
 
 # Initialize MCP server
 mcp = FastMCP("PDF Reader")
@@ -36,64 +42,34 @@ def _check_pdf_accessible(doc: fitz.Document, file_path: str) -> None:
 
 
 def _parse_page_range(pages: Optional[str], total_pages: int) -> list[int]:
-    """
-    Parse page range string to list of page indices (0-based).
+    """Parse 1-based page selectors; reject invalid or out-of-range selections.
 
-    Supported formats:
-    - None, "" or "all": all pages
-    - "1": single page
-    - "1-5": page range
-    - "1-": from page 1 to end
-    - "-5": from start to page 5
-    - "1,3,5": specific pages
-    - "1-3,5,7-9": mixed format
-
-    Invalid parts are silently ignored.
+    None or "all" explicitly selects the whole document.
+    Supports "1", "1-5", "1-", "-5", "1,3,5", and mixed ranges.
     """
-    # 处理空值和特殊值
-    if pages is None or pages.strip() == "" or pages.strip().lower() == "all":
+    if pages is None or pages.strip().lower() == "all":
         return list(range(total_pages))
 
-    result = []
-    parts = pages.split(",")
+    def invalid(part: str) -> ValueError:
+        return ValueError(f"无效页码范围: {part!r}，有效页码为 1-{total_pages}")
 
-    for part in parts:
+    indices: set[int] = set()
+    for part in pages.split(","):
         part = part.strip()
-        if not part:
-            continue
+        if re.fullmatch(r"[0-9]+", part):
+            first = last = int(part)
+        else:
+            match = re.fullmatch(r"([0-9]*)\s*-\s*([0-9]*)", part)
+            if not match or not any(match.groups()):
+                raise invalid(part)
+            first = int(match[1]) if match[1] else 1
+            last = int(match[2]) if match[2] else total_pages
 
-        try:
-            if "-" in part:
-                # Range format: "1-5", "1-", "-5"
-                split_parts = part.split("-", 1)
-                start_str = split_parts[0].strip()
-                end_str = split_parts[1].strip()
+        if not 1 <= first <= last <= total_pages:
+            raise invalid(part)
+        indices.update(range(first - 1, last))
 
-                # 处理 "1-", "-5", "1-5" 等情况
-                start_idx = int(start_str) - 1 if start_str else 0
-                end_idx = int(end_str) - 1 if end_str else total_pages - 1
-
-                # Clamp to valid range
-                start_idx = max(0, min(start_idx, total_pages - 1))
-                end_idx = max(0, min(end_idx, total_pages - 1))
-
-                if start_idx <= end_idx:
-                    result.extend(range(start_idx, end_idx + 1))
-            else:
-                # Single page: "3"
-                page_idx = int(part) - 1  # Convert to 0-based
-                if 0 <= page_idx < total_pages:
-                    result.append(page_idx)
-        except ValueError:
-            # 忽略无效的页码格式（如 "abc"）
-            continue
-
-    # 如果解析结果为空，返回所有页面
-    if not result:
-        return list(range(total_pages))
-
-    # Remove duplicates and sort
-    return sorted(set(result))
+    return sorted(indices)
 
 
 def _append_warning(existing_warning: Optional[str], new_warning: str) -> str:
@@ -131,7 +107,7 @@ def get_pdf_info(file_path: str) -> dict:
     # 使用with语句确保资源正确释放
     with fitz.open(path) as doc:
         is_encrypted = doc.is_encrypted
-        metadata = doc.metadata
+        metadata = doc.metadata or {}
         
         info = {
             "file_path": str(path.absolute()),
@@ -268,12 +244,63 @@ def read_pdf_as_images(
         return results
 
 
+@mcp.tool(structured_output=False)
+def render_pdf_region(
+    file_path: str,
+    page: int,
+    region: Optional[list[float]] = None,
+    dpi: int = 150,
+) -> list[TextContent | ImageContent]:
+    """返回能直接供支持视觉的 MCP 客户端查看的 PNG 图片及物理页信息。
+
+    Args:
+        file_path: PDF 文件完整路径
+        page: 物理页码，从1开始
+        region: 视觉页坐标 [left, top, right, bottom]，0~1 归一化。
+                左上为原点，按 PDF 页面显示方向；省略时渲染整页。
+        dpi: 36~300，默认150。区域渲染可仅查看公式、图表、单元格。
+    """
+    if not 36 <= dpi <= 300:
+        raise ValueError("dpi 必须在 36-300 范围内")
+    if region is None:
+        region = [0, 0, 1, 1]
+    if len(region) != 4 or not all(math.isfinite(x) and 0 <= x <= 1 for x in region):
+        raise ValueError("region 需要四个 0~1 内的有限坐标")
+    left, top, right, bottom = region
+    if left >= right or top >= bottom:
+        raise ValueError("region 必须具有正宽度和高度")
+    path = _validate_pdf_path(file_path)
+    with fitz.open(path) as doc:
+        _check_pdf_accessible(doc, file_path)
+        if not 1 <= page <= len(doc):
+            raise ValueError(f"页码超出范围: {page}，总页数: {len(doc)}")
+        target = doc[page - 1]
+        box = target.rect
+        clip = fitz.Rect(box.x0 + left * box.width, box.y0 + top * box.height,
+                         box.x0 + right * box.width, box.y0 + bottom * box.height)
+        scale = dpi / 72
+        # Preflight before requesting an allocated raster; ceil+2 covers pixel rounding.
+        if (math.ceil(clip.width * scale) + 2) * (math.ceil(clip.height * scale) + 2) > 16_000_000:
+            raise ValueError("预估渲染像素超过1600万；请缩小 region 或降低 dpi")
+        pixmap = target.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip)
+        png = pixmap.tobytes("png")
+        if len(png) > 6 * 1024 * 1024:
+            raise ValueError("PNG 超过6 MiB；请缩小 region 或降低 dpi")
+        return [
+            TextContent(type="text", text=f"PDF 第 {page} 页，region={region}，{pixmap.width}×{pixmap.height} 像素"),
+            ImageContent(type="image", data=base64.b64encode(png).decode("ascii"), mimeType="image/png"),
+        ]
+
+
 @mcp.tool()
 def read_pdf_as_text(
     file_path: str,
     pages: Optional[str] = None,
     max_pages: int = DEFAULT_MAX_TEXT_PAGES,
     max_chars: int = DEFAULT_MAX_TEXT_CHARS,
+    include_full_text: bool = True,
+    reading_order: Literal["native", "layout"] = "native",
+    start_char: int = 0,
 ) -> dict:
     """
     提取PDF的文本内容。适合纯文本PDF，速度快，消耗token少。
@@ -291,96 +318,134 @@ def read_pdf_as_text(
                - "1,3,5": 指定多页
                - "1-3,5,7-9": 混合格式
         max_pages: 单次调用最多返回的页数，默认50
-        max_chars: 单次调用最多返回的总字符数，默认200000
+        max_chars: 单次调用最多返回的页面文本字符数，默认200000；不含 JSON 和可选 full_text
+        include_full_text: False 可移除与 pages 重复的整段文本，节省上下文
+        reading_order: native 保留原始顺序；layout 尝试修复横向双栏文章（启发式，非 OCR）
+        start_char: 从首个选定页面的该字符偏移开始读取；截断后用 next_cursor 续读
 
     Returns:
         包含以下信息的字典:
         - total_pages: 总页数
         - extracted_pages: 提取的页码列表
         - pages: 每页内容列表，包含page_number和text
-        - full_text: 所有页面的合并文本
+        - full_text: 所有页面的合并文本（include_full_text 为 True 时）
+        - next_cursor: 有未读内容时返回剩余页码及首个剩余页的字符偏移
+        - pages[].text_status: native_text、no_text、image_without_text 或 sparse_text
+        - pages[].reading_order: 实际使用的阅读顺序；two_column_heuristic 表示需要视觉核验
         - warning: 警告信息（如检测到可能是扫描版PDF或结果被截断）
     """
+    if max_pages <= 0 or max_chars <= 0 or start_char < 0:
+        raise ValueError("max_pages / max_chars 必须为正数；start_char 不能为负")
+    if reading_order not in ("native", "layout"):
+        raise ValueError("reading_order 必须是 native 或 layout")
     path = _validate_pdf_path(file_path)
-    
-    # 使用with语句确保资源正确释放
-    with fitz.open(path) as doc:
-        # 检查是否加密
-        _check_pdf_accessible(doc, file_path)
-        
-        total_pages = len(doc)
-        page_indices = _parse_page_range(pages, total_pages)
-        warning = None
 
-        if len(page_indices) > max_pages:
-            page_indices = page_indices[:max_pages]
-            warning = _append_warning(
-                warning,
-                f"⚠️ 请求页数过多，已按 {max_pages} 页上限截断，仅返回前 {max_pages} 页。",
-            )
+    with fitz.open(path) as doc:
+        _check_pdf_accessible(doc, file_path)
+        total_pages = len(doc)
+        selected = _parse_page_range(pages, total_pages)
+        warning = None
+        if len(selected) > max_pages:
+            warning = f"⚠️ 请求页数过多，已按 {max_pages} 页上限截断，仅返回前 {max_pages} 页。"
 
         pages_content = []
         full_text_parts = []
         returned_characters = 0
+        unread_position = 0
+        next_offset = start_char
         truncated_by_chars = False
 
-        for page_idx in page_indices:
-            page = doc[page_idx]
-            text = page.get_text()
+        for position, page_idx in enumerate(selected[:max_pages]):
             remaining_chars = max_chars - returned_characters
-
-            if remaining_chars <= 0:
+            if remaining_chars == 0:
                 truncated_by_chars = True
                 break
 
-            if len(text) > remaining_chars:
-                text = text[:remaining_chars]
+            page = doc[page_idx]
+            source, actual_order = read_page_text(page, reading_order)
+            offset = start_char if position == 0 else 0
+            if offset > len(source):
+                raise ValueError(f"start_char 超出第 {page_idx + 1} 页文本长度 {len(source)}")
+            chunk = source[offset:offset + remaining_chars]
+            end = offset + len(chunk)
+            stripped = source.strip()
+            # An empty text layer is a signal, not a conclusion of "blank".
+            if not stripped:
+                status = "image_without_text" if page.get_images(full=True) else "no_text"
+            elif len(stripped) < 100:
+                status = "sparse_text"
+            else:
+                status = "native_text"
+
+            item = {
+                "page_number": page_idx + 1,
+                "text": chunk,
+                "char_count": len(chunk),
+                "text_status": status,
+                "reading_order": actual_order,
+                "char_start": offset,
+                "char_end": end,
+                "page_char_count": len(source),
+            }
+            pages_content.append(item)
+            returned_characters += len(chunk)
+            if include_full_text and chunk.strip():
+                full_text_parts.append(f"--- 第 {page_idx + 1} 页 ---\n{chunk}")
+            if end < len(source):
+                unread_position = position
+                next_offset = end
                 truncated_by_chars = True
-
-            pages_content.append({
-                "page_number": page_idx + 1,  # Convert to 1-based
-                "text": text,
-                "char_count": len(text),
-            })
-            returned_characters += len(text)
-
-            if text.strip():
-                full_text_parts.append(f"--- 第 {page_idx + 1} 页 ---\n{text}")
-
-            if truncated_by_chars:
                 break
-
-        # 计算总字符数，检测是否可能是扫描版PDF
-        total_chars = sum(p["char_count"] for p in pages_content)
-        avg_chars_per_page = total_chars / len(pages_content) if pages_content else 0
+            unread_position = position + 1
+            next_offset = 0
 
         result = {
             "total_pages": total_pages,
             "extracted_pages": [p["page_number"] for p in pages_content],
             "pages": pages_content,
-            "full_text": "\n\n".join(full_text_parts),
         }
-
+        if include_full_text:
+            result["full_text"] = "\n\n".join(full_text_parts)
+        if unread_position < len(selected):
+            # Represent contiguous runs compactly instead of repeating every
+            # page number when reading a large document incrementally.
+            result["next_cursor"] = {
+                "pages": _format_page_ranges(selected[unread_position:]),
+                "start_char": next_offset,
+                "reading_order": reading_order,
+                "include_full_text": include_full_text,
+                "max_pages": max_pages,
+                "max_chars": max_chars,
+            }
         if truncated_by_chars:
             warning = _append_warning(
-                warning,
-                f"⚠️ 返回文本已达到 {max_chars} 字符上限，结果已截断。请缩小 pages 范围继续读取。",
+                warning, f"⚠️ 返回文本已达到 {max_chars} 字符上限；使用 next_cursor 续读。"
             )
-
-        # 如果平均每页字符少于100，可能是扫描版PDF
-        if avg_chars_per_page < 100 and pages_content:
+        if any(p["text_status"] != "native_text" for p in pages_content):
             warning = _append_warning(
-                warning,
-                (
-                    "⚠️ 检测到提取的文本很少（平均每页仅{:.0f}字符），"
-                    "这可能是扫描版PDF或图片PDF。建议使用 read_pdf_as_images 来获取内容。"
-                ).format(avg_chars_per_page),
+                warning, "⚠️ 部分页面文本层为空或稀少；请按 text_status 定位并视觉核验，不能据此断定没有内容。"
             )
-
+        if any(p["reading_order"] == "two_column_heuristic" for p in pages_content):
+            warning = _append_warning(
+                warning, "⚠️ 双栏顺序为启发式推定，表格和复杂布局请参照页图。"
+            )
         if warning:
             result["warning"] = warning
-
         return result
+
+
+def _format_page_ranges(indices: list[int]) -> str:
+    runs = []
+    start = last = indices[0] + 1
+    for index in indices[1:]:
+        number = index + 1
+        if number == last + 1:
+            last = number
+            continue
+        runs.append(str(start) if start == last else f"{start}-{last}")
+        start = last = number
+    runs.append(str(start) if start == last else f"{start}-{last}")
+    return ",".join(runs)
 
 
 @mcp.tool()
@@ -424,101 +489,82 @@ def search_pdf_text(
     file_path: str,
     query: str,
     pages: Optional[str] = None,
-    max_results: int = 50
+    max_results: int = 50,
+    reading_order: Literal["native", "layout"] = "native",
+    normalize_whitespace: bool = True,
 ) -> dict:
-    """
-    在PDF中搜索文本，返回匹配位置和上下文。
-    
+    """在PDF文本层搜索，返回实际页码、原文上下文和覆盖情况（不是 OCR）。
+
     Args:
-        file_path: PDF文件的完整路径
-        query: 搜索关键词
-        pages: 搜索的页码范围（可选，默认全部页面）
-        max_results: 最大返回结果数，默认50
-        
-    Returns:
-        包含以下信息的字典:
-        - query: 搜索关键词
-        - total_matches: 匹配总数
-        - pages_with_matches: 有匹配的页码列表
-        - results: 匹配结果列表，每个包含:
-            - page: 页码
-            - context: 匹配的上下文文本
+        file_path: PDF文件完整路径
+        query: 搜索词/短语（按字面匹配、忽略大小写）
+        pages: 物理页范围，默认全文
+        max_results: 最多返回的命中详情条数；仍统计全部命中
+        reading_order: native 或 layout（可选双栏启发式）
+        normalize_whitespace: 允许查询中的空白匹配换行或多个空格
     """
     path = _validate_pdf_path(file_path)
-    
     if not query or not query.strip():
         raise ValueError("搜索关键词不能为空")
-    
+    if max_results < 1:
+        raise ValueError("max_results 必须为正数")
+    if reading_order not in ("native", "layout"):
+        raise ValueError("reading_order 必须是 native 或 layout")
+    literal = r"\s+".join(re.escape(part) for part in query.split()) if normalize_whitespace else re.escape(query)
+    pattern = re.compile(literal, flags=re.IGNORECASE)
+
     with fitz.open(path) as doc:
         _check_pdf_accessible(doc, file_path)
-        
-        total_pages = len(doc)
-        page_indices = _parse_page_range(pages, total_pages)
-        
+        indices = _parse_page_range(pages, len(doc))
         results = []
-        pages_with_matches = set()
+        pages_with_matches = []
+        no_text = []
+        sparse = []
         total_matches = 0
-        
-        for page_idx in page_indices:
+        for page_idx in indices:
             page = doc[page_idx]
-            page_text = page.get_text()
-            match_positions = _find_all_query_positions(page_text, query)
-
-            if match_positions:
-                total_matches += len(match_positions)
-                pages_with_matches.add(page_idx + 1)
-
-                # 为每个匹配提取上下文
-                for match_pos in match_positions:
-                    if len(results) >= max_results:
-                        break
-
-                    context = _extract_context(page_text, query, match_pos, context_chars=50)
-
+            text, actual_order = read_page_text(page, reading_order)
+            if not text.strip():
+                no_text.append(page_idx + 1)
+            elif len(text.strip()) < 100:
+                sparse.append(page_idx + 1)
+            page_matches = 0
+            for match in pattern.finditer(text):
+                page_matches += 1
+                if len(results) < max_results:
+                    start, end = match.span()
+                    context_start = max(0, start - 50)
+                    context_end = min(len(text), end + 50)
+                    context = text[context_start:context_end].strip()
+                    if context_start:
+                        context = "..." + context
+                    if context_end < len(text):
+                        context += "..."
                     results.append({
                         "page": page_idx + 1,
                         "context": context,
+                        "match_text": match.group(0),
+                        "char_start": start,
+                        "char_end": end,
+                        "reading_order": actual_order,
                     })
-        
-        return {
+            total_matches += page_matches
+            if page_matches:
+                pages_with_matches.append(page_idx + 1)
+
+        result = {
             "query": query,
             "total_matches": total_matches,
-            "pages_with_matches": sorted(pages_with_matches),
+            "pages_with_matches": pages_with_matches,
             "results": results,
+            "searched_page_count": len(indices),
+            "pages_without_text": no_text,
+            "pages_with_sparse_text": sparse,
+            "truncated": len(results) < total_matches,
         }
-
-
-def _find_all_query_positions(text: str, query: str) -> list[int]:
-    """返回查询词在文本中的全部起始位置（大小写不敏感）。"""
-    lower_text = text.lower()
-    lower_query = query.lower()
-
-    positions = []
-    start = 0
-    while True:
-        pos = lower_text.find(lower_query, start)
-        if pos == -1:
-            return positions
-        positions.append(pos)
-        start = pos + max(1, len(lower_query))
-
-
-def _extract_context(text: str, query: str, match_pos: int, context_chars: int = 50) -> str:
-    """从文本中提取指定匹配位置的上下文。"""
-    # 计算上下文范围
-    start = max(0, match_pos - context_chars)
-    end = min(len(text), match_pos + len(query) + context_chars)
-
-    # 提取上下文
-    context = text[start:end].strip()
-
-    # 添加省略号
-    if start > 0:
-        context = "..." + context
-    if end < len(text):
-        context = context + "..."
-
-    return context
+        if no_text or sparse:
+            result["warning"] = "部分页面文本层为空或稀少，未命中不证明 PDF 中不存在该内容；请视觉核验。"
+        return result
 
 
 @mcp.tool()
@@ -538,6 +584,8 @@ def extract_pdf_tables(
     Returns:
         包含以下信息的字典:
         - total_tables: 表格总数
+        - failed_pages: 提取失败的页码（仅在失败时返回）
+        - warning: 结果可能不完整的提示（仅在失败时返回）
         - tables: 表格列表，每个包含:
             - page: 页码
             - table_index: 该页中的表格索引
@@ -554,6 +602,7 @@ def extract_pdf_tables(
         page_indices = _parse_page_range(pages, total_pages)
         
         all_tables = []
+        failed_pages = []
         
         for page_idx in page_indices:
             page = doc[page_idx]
@@ -575,13 +624,17 @@ def extract_pdf_tables(
                             "data": table_data,
                         })
             except Exception:
-                # 某些PDF可能不支持表格提取
-                continue
-        
-        return {
+                # Preserve partial results, but don't report failed pages as empty.
+                failed_pages.append(page_idx + 1)
+
+        result = {
             "total_tables": len(all_tables),
             "tables": all_tables,
         }
+        if failed_pages:
+            result["failed_pages"] = failed_pages
+            result["warning"] = "部分页面表格提取失败；结果可能不完整。"
+        return result
 
 
 @mcp.tool()
@@ -589,7 +642,8 @@ def extract_pdf_images(
     file_path: str,
     pages: Optional[str] = None,
     min_width: int = 100,
-    min_height: int = 100
+    min_height: int = 100,
+    max_total_bytes_mb: float = DEFAULT_MAX_IMAGE_PAYLOAD_MB,
 ) -> dict:
     """
     提取PDF中嵌入的图片。
@@ -599,10 +653,12 @@ def extract_pdf_images(
         pages: 要提取的页码范围（可选，默认全部页面）
         min_width: 最小图片宽度，过滤小图片，默认100像素
         min_height: 最小图片高度，过滤小图片，默认100像素
+        max_total_bytes_mb: 返回图像 Base64 数据的总负载上限，默认20MB
         
     Returns:
         包含以下信息的字典:
-        - total_images: 图片总数
+        - total_images: 符合尺寸条件且成功提取的条目总数（含未返回的条目）
+        - warning: 数量或负载超限提示（仅在截断时返回）
         - images: 图片列表，每个包含:
             - page: 页码
             - image_index: 该页中的图片索引
@@ -611,6 +667,9 @@ def extract_pdf_images(
             - format: 图片格式
             - image_base64: base64编码的图片数据
     """
+    if not math.isfinite(max_total_bytes_mb) or max_total_bytes_mb <= 0:
+        raise ValueError("max_total_bytes_mb 必须是有限的正数")
+    max_payload_bytes = max_total_bytes_mb * 1024 * 1024
     path = _validate_pdf_path(file_path)
     
     with fitz.open(path) as doc:
@@ -620,6 +679,9 @@ def extract_pdf_images(
         page_indices = _parse_page_range(pages, total_pages)
         
         all_images = []
+        total_images = 0
+        payload_bytes = 0
+        payload_truncated = False
         
         for page_idx in page_indices:
             page = doc[page_idx]
@@ -641,8 +703,17 @@ def extract_pdf_images(
                             continue
                         
                         image_bytes = base_image.get("image", b"")
+                        total_images += 1
+                        # Count all qualifying entries, but never encode an
+                        # entry that won't be returned. Keep a stable prefix.
+                        if len(all_images) >= 20 or payload_truncated:
+                            continue
+                        encoded_size = 4 * ((len(image_bytes) + 2) // 3)
+                        if payload_bytes + encoded_size > max_payload_bytes:
+                            payload_truncated = True
+                            continue
                         image_ext = base_image.get("ext", "png")
-                        
+
                         all_images.append({
                             "page": page_idx + 1,
                             "image_index": img_idx,
@@ -651,27 +722,23 @@ def extract_pdf_images(
                             "format": image_ext,
                             "image_base64": base64.b64encode(image_bytes).decode("utf-8"),
                         })
+                        payload_bytes += encoded_size
                 except Exception:
                     # 某些图片可能无法提取
                     continue
-        
-        total_images = len(all_images)
-
-        # 限制返回的图片数量，避免数据量过大
-        if total_images > 20:
-            all_images = all_images[:20]
-            truncated = True
-        else:
-            truncated = False
         
         result = {
             "total_images": total_images,
             "images": all_images,
         }
-        
-        if truncated:
+        if payload_truncated:
+            result["warning"] = (
+                f"图片负载超过 {max_total_bytes_mb:g}MB，仅返回前 {len(all_images)} 张。"
+                "请缩小 pages 范围或调整负载上限。"
+            )
+        elif total_images > 20:
             result["warning"] = "图片数量超过20张，仅返回前20张。请使用pages参数指定页码范围。"
-        
+
         return result
 
 
@@ -731,6 +798,11 @@ def get_pdf_page_info(
 
 def main():
     """Entry point for the PDF Reader MCP server."""
+    # stdio stdout is reserved for JSON-RPC. Recent PyMuPDF versions can
+    # emit informational messages and a layout suggestion on stdout.
+    fitz.set_messages(stream=sys.stderr)
+    fitz.set_log(stream=sys.stderr)
+    fitz.no_recommend_layout()
     mcp.run()
 
 
@@ -840,10 +912,14 @@ def get_pdf_annotations(
                 if annot.type[0] in [8, 9, 10, 11]:  # Highlight, Underline, Squiggly, StrikeOut
                     try:
                         quad_points = annot.vertices
-                        if quad_points:
-                            # 获取标注区域的文本
-                            rect = fitz.Rect(quad_points[0], quad_points[2])
-                            annot_info["highlighted_text"] = page.get_text("text", clip=rect).strip()
+                        if quad_points and len(quad_points) % 4 == 0:
+                            snippets = []
+                            for offset in range(0, len(quad_points), 4):
+                                rect = fitz.Quad(quad_points[offset:offset + 4]).rect
+                                snippet = page.get_text("text", clip=rect).strip()
+                                if snippet:
+                                    snippets.append(snippet)
+                            annot_info["highlighted_text"] = "\n".join(snippets)
                     except Exception:
                         pass
 
