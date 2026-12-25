@@ -3,7 +3,7 @@ from __future__ import annotations
 import base64
 from pathlib import Path
 
-import fitz
+import pymupdf as fitz
 import pytest
 
 from pdf_reader_mcp.server import (
@@ -152,9 +152,24 @@ def test_read_pdf_as_text(sample_pdf: Path) -> None:
 
 
 
-def test_read_pdf_as_text_invalid_pages_fallbacks_to_all(sample_pdf: Path) -> None:
-    result = read_pdf_as_text(str(sample_pdf), pages="abc")
-    assert result["extracted_pages"] == [1, 2]
+@pytest.mark.parametrize(
+    ("pages", "expected"),
+    [(None, [1, 2, 3, 4]), ("ALL", [1, 2, 3, 4]), ("1", [1]),
+     ("2-3", [2, 3]), ("3-", [3, 4]), ("-2", [1, 2]),
+     ("3, 1-2, 3", [1, 2, 3]), ("1 - 2", [1, 2])],
+)
+def test_read_pdf_as_text_valid_pages(multi_page_pdf: Path, pages, expected) -> None:
+    result = read_pdf_as_text(str(multi_page_pdf), pages=pages)
+    assert result["extracted_pages"] == expected
+
+
+@pytest.mark.parametrize("pages", [
+    "", " ", "abc", ",", "99", "99-102", "1,99", "0", "0-2",
+    "1-99", "3-1", "1,,2", "-", "1,all", "1--2",
+])
+def test_read_pdf_as_text_invalid_pages_rejected(sample_pdf: Path, pages: str) -> None:
+    with pytest.raises(ValueError, match="无效页码范围"):
+        read_pdf_as_text(str(sample_pdf), pages=pages)
 
 
 
@@ -326,3 +341,98 @@ def test_read_pdf_as_images_rejects_too_many_pages(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="一次最多读取20页图片"):
         read_pdf_as_images(str(pdf_path))
+
+
+
+def test_get_pdf_info_encrypted(tmp_path: Path) -> None:
+    path = tmp_path / "locked.pdf"
+    with fitz.open() as doc:
+        doc.new_page().insert_text((50, 60), "Fixture only")
+        doc.save(path, encryption=fitz.PDF_ENCRYPT_AES_256,
+                 owner_pw="fixture-owner", user_pw="fixture-password")
+    result = get_pdf_info(str(path))
+    assert result["is_encrypted"] is True
+    assert result["page_count"] == 1
+    assert result["title"] == ""
+    with pytest.raises(ValueError, match="已加密"):
+        read_pdf_as_text(str(path))
+
+
+def test_table_positive(tmp_path: Path) -> None:
+    path = tmp_path / "table.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page(width=300, height=180)
+        for x in (20, 130, 240):
+            page.draw_line((x, 30), (x, 110))
+        for y in (30, 70, 110):
+            page.draw_line((20, y), (240, y))
+        for x, y, text in [(30, 55, "Group"), (140, 55, "Count"),
+                           (30, 95, "B"), (140, 95, "7")]:
+            page.insert_text((x, y), text)
+        doc.save(path)
+    result = extract_pdf_tables(str(path), pages="1")
+    assert result["total_tables"] == 1
+    table = result["tables"][0]
+    assert (table["page"], table["rows"], table["cols"]) == (1, 2, 2)
+    assert table["data"] == [["Group", "Count"], ["B", "7"]]
+
+
+def test_table_failure_is_not_reported_as_no_table(sample_pdf: Path, monkeypatch) -> None:
+    def fail(self):
+        raise RuntimeError("synthetic detector failure")
+    monkeypatch.setattr(fitz.Page, "find_tables", fail)
+    result = extract_pdf_tables(str(sample_pdf))
+    assert result["total_tables"] == 0
+    assert result["failed_pages"] == [1, 2]
+    assert result["warning"]
+
+
+def test_extract_pdf_images_skips_unreturned_encodings(many_images_pdf: Path, monkeypatch) -> None:
+    from unittest.mock import Mock
+    encode = Mock(wraps=base64.b64encode)
+    monkeypatch.setattr(base64, "b64encode", encode)
+    result = extract_pdf_images(str(many_images_pdf), min_width=1, min_height=1)
+    assert result["total_images"] == 21
+    assert len(result["images"]) == 20
+    assert encode.call_count == len(result["images"])
+
+
+def test_extract_pdf_images_limits_payload(many_images_pdf: Path, monkeypatch) -> None:
+    from unittest.mock import Mock
+    args = {"min_width": 1, "min_height": 1}
+    full = extract_pdf_images(str(many_images_pdf), **args)
+    wanted = full["images"][:2]
+    budget = sum(len(item["image_base64"]) for item in wanted) / (1024 * 1024)
+    encode = Mock(wraps=base64.b64encode)
+    monkeypatch.setattr(base64, "b64encode", encode)
+    result = extract_pdf_images(str(many_images_pdf), max_total_bytes_mb=budget, **args)
+    assert result["total_images"] == 21
+    assert result["images"] == wanted
+    assert encode.call_count == 2
+    assert result["warning"]
+
+
+@pytest.mark.parametrize("budget", [0, -1, float("nan"), float("inf")])
+def test_extract_pdf_images_rejects_invalid_budget(sample_pdf: Path, budget: float) -> None:
+    with pytest.raises(ValueError, match="max_total_bytes_mb"):
+        extract_pdf_images(str(sample_pdf), max_total_bytes_mb=budget)
+
+
+@pytest.mark.parametrize("multiple", [False, True])
+def test_markup_text_uses_all_quads(tmp_path: Path, multiple: bool) -> None:
+    path = tmp_path / "highlight.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.insert_text((50, 80), "First marked line")
+        page.insert_text((50, 100), "Not marked")
+        page.insert_text((50, 120), "Second marked line")
+        quads = page.search_for("First marked line", quads=True)
+        if multiple:
+            quads += page.search_for("Second marked line", quads=True)
+        page.add_highlight_annot(quads).update()
+        doc.save(path)
+    result = get_pdf_annotations(str(path))
+    expected = "First marked line"
+    if multiple:
+        expected += "\nSecond marked line"
+    assert result["annotations"][0]["highlighted_text"] == expected

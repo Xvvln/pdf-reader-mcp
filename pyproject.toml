@@ -20,8 +20,8 @@ classifiers = [
     "Topic :: Text Processing :: Markup",
 ]
 dependencies = [
-    "mcp>=1.0.0",
-    "pymupdf>=1.24.0",
+    "mcp>=1.24.0,<2",
+    "pymupdf>=1.26.7,<2",
 ]
 
 [project.urls]
