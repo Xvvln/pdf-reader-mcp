@@ -171,3 +171,7 @@ The `Publish` workflow runs tests, builds the Python package, publishes to PyPI,
 ## License
 
 MIT
+
+## Directory listings
+
+- [Serverdex](https://serverdex.io/server/io-github-xvvln-pdf-reader-mcp)
