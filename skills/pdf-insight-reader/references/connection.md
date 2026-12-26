@@ -2,6 +2,8 @@
 
 Skill 指导模型如何调用工具，不会自动安装或启用 MCP 服务。已经可用的连接不用改。服务器运行在能打开目标 PDF 的本地环境；不把真实文件放到公共服务。
 
+**发行版 0.3.0**：使用 `uvx pdf-insight-mcp@0.3.0`（command 为 `uvx`，args 为 `["pdf-insight-mcp@0.3.0"]`），已包含兼容依赖约束和新版工具。不需要旧版的手动依赖固定。
+
 **已检出本仓库修复版源码**：可以将客户端 stdio 的 command 设为 `uv`，args 设为 `["--directory", "/absolute/path/to/pdf-reader-mcp", "run", "--locked", "pdf-insight-mcp"]`。版本请以本地检出的源码和工具 schema 为准，不能假定它已同步到 PyPI。
 
 **若使用旧的已发布 PyPI 0.2.1**（示例为支持 `mcpServers` 的客户端；其他客户端填写相同 command 和 args）：
