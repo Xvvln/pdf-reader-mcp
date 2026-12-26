@@ -22,6 +22,7 @@ A PDF-focused MCP server for extracting text, rendered pages, tables, links, ann
 | `get_pdf_info` | Read document metadata, page count, file size, and encryption status. |
 | `read_pdf_as_text` | Extract text from selected pages with page and character limits. |
 | `read_pdf_as_images` | Render selected pages as base64-encoded images. |
+| `render_pdf_region` | Render a selected region as native MCP PNG content. |
 | `get_pdf_outline` | Read bookmarks and outline entries. |
 | `search_pdf_text` | Search text and return per-match page context. |
 | `extract_pdf_tables` | Extract structured tables when PyMuPDF can detect them. |
@@ -31,6 +32,14 @@ A PDF-focused MCP server for extracting text, rendered pages, tables, links, ann
 | `get_pdf_annotations` | Read comments, highlights, and annotation metadata. |
 | `get_pdf_text_stats` | Compute text, line, paragraph, and scan-likelihood stats. |
 | `compare_pdf_pages` | Compare text similarity between two pages. |
+
+## What's new in v0.3.0
+
+- Compatible MCP SDK 1.x and PyMuPDF 1.x dependencies.
+- Optional layout-aware two-column text extraction, compact results, and continuation cursors.
+- Cross-line search, page text-quality signals, improved annotations and table error reporting.
+- Native image rendering for selected page regions.
+- [PDF Insight Reader Agent Skill](skills/pdf-insight-reader/SKILL.md) and fresh-wheel stdio tests.
 
 ## Quick start
 
@@ -43,7 +52,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 Run the server directly from PyPI:
 
 ```bash
-uvx pdf-insight-mcp
+uvx pdf-insight-mcp@0.3.0
 ```
 
 Or install it first:
@@ -151,11 +160,12 @@ Workflow filename: publish.yml
 Environment name: leave empty
 ```
 
-Then release by bumping versions in `pyproject.toml` and `server.json`, committing the change, and pushing a version tag:
+Then release by synchronizing versions in `pyproject.toml`, `server.json`, and `src/pdf_reader_mcp/__init__.py`, refreshing `uv.lock` with `uv lock`, committing the change, and pushing a version tag:
 
 ```bash
 git tag vX.Y.Z
-git push origin main --tags
+git push origin main
+git push origin vX.Y.Z
 ```
 
 The `Publish` workflow runs tests, builds the Python package, publishes to PyPI, authenticates to the MCP Registry with GitHub OIDC, and publishes `server.json`.
